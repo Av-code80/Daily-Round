@@ -43,10 +43,12 @@ next-env.d.ts
 
 # supabase local state
 supabase/.temp/
-supabase/migrations
 # Playwright MCP artifacts
 .playwright-mcp/
 
 # Local-only interview practice — not committed
 src/__tests__/practice/
 yarn.lock
+
+# editor swap files
+*.swp
