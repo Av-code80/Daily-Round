@@ -21,6 +21,13 @@ const SECRET_IN_COMMAND = /(?<![\w.-])\.env(?!\.example\b)(\.[\w.-]+)?(?![\w-])/
 let blocked = false
 if (toolName === 'Bash') {
   blocked = SECRET_IN_COMMAND.test(toolInput?.command ?? '')
+} else if (toolName === 'Grep') {
+  // Grep prints file CONTENT, so a secret path or a ".env*" glob leaks secrets.
+  const searchPath = toolInput?.path ?? ''
+  const glob = toolInput?.glob ?? ''
+  const globTargetsEnv =
+    /(^|[/{,])\.env/.test(glob) && path.basename(glob) !== '.env.example'
+  blocked = (searchPath !== '' && isSecretFile(searchPath)) || globTargetsEnv
 } else if (typeof toolInput?.file_path === 'string') {
   blocked = isSecretFile(toolInput.file_path)
 }
@@ -33,3 +40,5 @@ if (blocked) {
   process.exit(2)
 }
 process.exit(0)
+
+

@@ -1,141 +1,67 @@
 ---
 name: new-feature
-description: Scaffold a new DailyRound feature following all architecture, rendering, accessibility and code quality conventions
+description: Scaffold a new DailyRound feature (folders, REST route handlers, caching, i18n, tests) following AGENTS.md and the Next 16 Cache Components model
 ---
 
 # New Feature Scaffold — DailyRound
 
-When creating a new feature for DailyRound, follow every rule below without exception.
+AGENTS.md is the source of truth for stack, conventions, design, a11y and the "Do NOT" list. This skill only adds the **scaffold recipe**. If the two ever disagree, AGENTS.md wins — then fix this file.
 
----
+Before writing Next.js code, check the relevant guide in `node_modules/next/dist/docs/`.
 
-## 1. File Structure
+## 1. File structure (new modules = REST, not Server Actions)
 
-Create `src/features/{name}/` with:
 ```
-components/   — Feature-specific UI components
-hooks/        — Custom hooks (business logic + state)
-actions/      — Server Actions (DB queries via Supabase)
-types.ts      — Feature TypeScript types (derived from Database type)
-utils.ts      — Pure helper functions
+src/app/api/{name}/**/route.ts   thin adapter: auth() -> Zod validate -> call domain -> respond
+src/features/{name}/
+  domain/      business logic, no HTTP / Next / Supabase imports
+  data.ts      Supabase access, called by domain/ and by Server Components
+  services/    client-side fetch, responses parsed with Zod
+  hooks/       TanStack Query useQuery / useMutation
+  components/
+  types.ts     derived from Tables<'...'> in @/lib/types/database
+src/app/[locale]/(app)/{name}/page.tsx   (app) group = QueryClientProvider + auth
+src/__tests__/features/{name}/   mirrors src/
+messages/fr.json + messages/en.json   one namespace per feature
+supabase/migrations/              if DB changes (RLS on every table), then regenerate types:
+                                  npx supabase gen types typescript --local > src/lib/types/database.ts
 ```
 
-Create page at `src/app/[locale]/{name}/page.tsx`.
-Add translation keys to `messages/fr.json` AND `messages/en.json`.
-Create test file at `src/__tests__/features/{name}/`.
-If feature needs DB: create migration in `supabase/migrations/`.
+Server Actions only if a form must work without JavaScript.
 
----
+## 2. Rendering and caching (cacheComponents: true)
 
-## 2. Rendering Strategy — choose the right one
+| Data | How |
+|---|---|
+| Per-user / session | `auth()` / `cookies()` inside `<Suspense>`, never cached |
+| Shared, has a shelf life | `'use cache'` + `cacheLife('minutes'|'hours'|...)` + `cacheTag('{domain}:{scope}')` |
+| Changes only on deploy | plain JSX, or `'use cache'` + `cacheLife('max')` + `cacheTag` — never `'max'` for DB-backed data |
 
-| Scenario | Strategy | How |
-|---|---|---|
-| Public content, rarely changes | **ISR** | `export const revalidate = 3600` in page |
-| User-specific data, SEO needed | **SSR** | `export const dynamic = 'force-dynamic'` |
-| Highly interactive UI | **CSR** | `'use client'` + TanStack Query |
-| Static content, never changes | **SSG** | no config needed (Next.js default) |
+- User-scoped cached data: pass `userId` as an **argument** (part of the cache key).
+- `Math.random` / `Date.now` / `crypto.randomUUID`: inside `<Suspense>`, a `'use cache'` scope, or after `await connection()` — otherwise the build fails.
+- Private authenticated responses are never CDN-cached, even on GET.
+- Never export `dynamic`, `revalidate`, `fetchCache`, `runtime`. Never use `unstable_cache`.
+- After a write in a route handler: `revalidateTag('{domain}:{userId}', { expire: 0 })`.
+- `revalidateTag` always takes a 2nd argument (`'max'` or `{ expire: 0 }`). `updateTag` is Server-Action-only.
 
-Rules:
-- Server Components by default — add `'use client'` ONLY when the component needs interactivity (onClick, useState, useEffect)
-- Never fetch data in a Client Component — use Server Components or TanStack Query
-- Prefer ISR over SSR when data does not need to be real-time
-- Use Supabase Realtime only for live features (IncidentFlash)
-
----
-
-## 3. Caching
-
-- ISR pages: use `revalidate` + `revalidatePath()` / `revalidateTag()` in Server Actions after mutations
-- TanStack Query: set `staleTime` intentionally — never leave it at 0 for stable data
-- Optimistic updates with `onMutate` for instant UI feedback (stops, door codes)
-- Cache Supabase queries with `unstable_cache` for public, non-user-specific data
-
----
-
-## 4. Performance
-
-- Lazy load heavy components: `const Map = dynamic(() => import('./Map'), { ssr: false })`
-- Never import a full library — import only what you need
-- Images: always use `next/image` with explicit `width` and `height`
-- Fonts: loaded via `next/font` only (already configured)
-- Bundle: no new packages without checking if Next.js/Supabase/Shadcn already provides it
-- Avoid `useEffect` waterfalls — prefer parallel data fetching with `Promise.all`
-
----
-
-## 5. Accessibility — WCAG 2.1 AA + RGAA 4.1
-
-- Every interactive element must be keyboard-navigable (Tab, Enter, Space, Escape)
-- Minimum contrast ratio: **7:1** for outdoor readability (brand requirement)
-- All images need `alt` text; decorative images use `alt=""`
-- Forms: every input must have an associated `<label>` (use Shadcn `FormLabel`)
-- Modals/dialogs: focus must be trapped inside (Shadcn Dialog handles this)
-- Use semantic HTML: `<nav>`, `<main>`, `<header>`, `<button>` not `<div onClick>`
-- ARIA attributes only when semantic HTML is insufficient
-- RGAA: provide French language attribute `lang="fr"` on root, text alternatives for all non-text content
-- Minimum tap target: **56px** (mobile drivers, outdoor use)
-
----
-
-## 6. Code Quality — DRY, SOLID, Clean Code
-
-**DRY (Don't Repeat Yourself)**
-- Extract repeated UI into a component after the second use
-- Extract repeated logic into a custom hook or util function
-- Shared Zod schemas live in `src/lib/validations/` — never duplicate validation
-
-**SOLID**
-- Single Responsibility: one component = one job. Split if it does two things
-- Open/Closed: extend via props/composition, never modify shared components
-- Dependency Inversion: components depend on abstractions (hooks), not direct Supabase calls
-
-**Clean Code**
-- Function names describe what they do: `markStopCompleted`, not `handleClick`
-- No magic numbers: extract constants with meaningful names
-- Max component length: ~150 lines. Split if longer
-- No `any` type — ever. Use `unknown` and narrow if needed
-
----
-
-## 7. Patterns to Always Follow
+## 3. Client data pattern
 
 ```ts
-// Forms — always React Hook Form + Zod
-const form = useForm<FormValues>({ resolver: zodResolver(schema) })
-
-// Server data — always TanStack Query
-const { data } = useQuery({ queryKey: ['stops', tourneeId], queryFn: fetchStops })
-
-// Mutations — always with optimistic update
 const mutation = useMutation({
-  mutationFn: updateStop,
-  onMutate: async (newStop) => { /* optimistic update */ },
-  onError: (err, newStop, context) => { /* rollback */ },
+  mutationFn: service.update,
+  onMutate: async (input) => { /* cancelQueries, snapshot, optimistic set */ },
+  onError: (_err, _input, ctx) => { /* rollback from ctx */ },
+  onSettled: () => queryClient.invalidateQueries({ queryKey: ['{name}'] }),
 })
-
-// Client UI state — Zustand only
-const useUIStore = create<UIState>((set) => ({ ... }))
-
-// Text — always next-intl, never hardcode
-const t = useTranslations('FeatureName')
-<p>{t('label')}</p>
-
-// Geospatial queries — PostGIS ST_DWithin
-ST_DWithin(location, ST_MakePoint(lng, lat)::geography, radius_meters)
-
-// Feature types — derived from DB types
-import { Tables } from '@/lib/types/database'
-export type Stop = Tables<'stops'>
 ```
 
----
+No `useEffect` + `fetch`, no `useOptimistic` / `useActionState` with TanStack Query.
 
-## 8. Design System
+## 4. Checklist before saying "done"
 
-- Brand orange: `#FF6B35`, navy: `#1B2838`
-- Font: Plus Jakarta Sans (headings + body), JetBrains Mono (door codes only)
-- Tailwind utility classes only — no CSS modules, no inline styles
-- Shadcn/ui for all base components (Button, Input, Card, Dialog, Sheet, etc.)
-- Mobile-first breakpoints, bottom navigation for thumb zone
-- Dark mode supported — use Tailwind `dark:` variants
+- [ ] `auth()` re-checked in **every** route handler
+- [ ] Zod on input (handler) and on response (service); no `as T`, no `any`
+- [ ] All strings in fr.json + en.json
+- [ ] Tests for domain/ pure functions and critical hooks
+- [ ] 5 axes checked: security, perf, a11y (56px targets, 7:1 contrast, keyboard), SEO, caching
+- [ ] `npm run lint && npm run typecheck && npm run test`
